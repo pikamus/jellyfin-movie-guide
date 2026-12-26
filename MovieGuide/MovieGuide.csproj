@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>NativeJelly.MovieGuide</AssemblyName>
+    <RootNamespace>NativeJelly.MovieGuide</RootNamespace>
+    <Version>1.4.2</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Reference Include="MediaBrowser.Common;MediaBrowser.Controller;MediaBrowser.Model;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Api">
+      <HintPath>$(JellyfinDir)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <EmbeddedResource Include="Web/*" />
+    <EmbeddedResource Include="../assets/icons/stations.json" LogicalName="NativeJelly.MovieGuide.Web.stations.json" />
+  </ItemGroup>
+  <Target Name="CheckServer" BeforeTargets="ResolveReferences" Condition="!Exists('$(JellyfinDir)/Jellyfin.Api.dll')">
+    <Error Text="Build with -p:JellyfinDir=/path/to/jellyfin containing the Jellyfin 12 server assemblies." />
+  </Target>
+</Project>

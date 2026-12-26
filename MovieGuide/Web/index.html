@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movie Guide · Jellyfin</title>
+<link rel="stylesheet" href="guide.css">
+<script src="guide.js" defer></script>
+</head>
+<body>
+<iframe title="Jellyfin sign-in and player" src="../web/index.html" allow="autoplay; fullscreen"></iframe>
+<button id="back" hidden>‹ &nbsp; Back to guide</button>
+<main hidden>
+  <header>
+    <h1><span aria-hidden="true">▥</span> Movie Guide</h1>
+    <time id="clock"></time>
+  </header>
+  <section id="details" hidden>
+    <div id="station"></div>
+    <h2></h2>
+    <div id="when"></div>
+    <p id="about"></p>
+    <button id="watch">▶ &nbsp; Join live</button>
+  </section>
+  <p id="notice" role="status"></p>
+  <nav aria-label="Schedule">
+    <strong>Channels</strong>
+    <button id="earlier" aria-label="Earlier">‹</button>
+    <button id="now">Now</button>
+    <button id="later" aria-label="Later">›</button>
+  </nav>
+  <div id="schedule" aria-label="Movie times"></div>
+</main>
+</body>
+</html>

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head><title>Movie Guide</title></head>
+<body>
+<div id="movieGuideSettings" data-role="page" class="page type-interior pluginConfigurationPage">
+    <div data-role="content">
+        <div class="content-primary">
+            <h1>Movie Guide</h1>
+            <p>Channels start at 901. Enter genre and studio names as shown in your library. Leave either blank to skip that filter. Channels with no matches are hidden.</p>
+            <p>Changing the rules or library can change what is on now. <a class="button-link" id="openMovieGuide" target="_blank" rel="noopener">Open browser guide</a></p>
+            <form id="movieGuideForm">
+                <div id="movieGuideRows"></div>
+                <button is="emby-button" type="button" id="movieGuideAdd" class="raised">Add channel</button>
+                <button is="emby-button" type="submit" class="raised button-submit" disabled>Save</button>
+                <p role="status"></p>
+            </form>
+        </div>
+    </div>
+    <script>
+    (function () {
+        const id = 'b08ebe11-bc86-44a0-95cc-d783f45312a4';
+        const page = document.getElementById('movieGuideSettings');
+        const form = page.querySelector('form');
+        const rows = form.querySelector('#movieGuideRows');
+        const add = form.querySelector('#movieGuideAdd');
+        const save = form.querySelector('[type=submit]');
+        const message = form.querySelector('[role=status]');
+        let config;
+        function row(rule) {
+            const line = document.createElement('div');
+            line.style.cssText = 'display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:1em 0';
+            line.innerHTML = '<label>Channel name<input class="emby-input" maxlength="40" required></label>' +
+                '<label>Genre<input class="emby-input" placeholder="Any genre" maxlength="80"></label>' +
+                '<label>Studio<input class="emby-input" placeholder="Any studio" maxlength="120"></label>' +
+                '<label>Decade<select class="emby-select"></select></label>' +
+                '<label>Seasonal<select class="emby-select holiday"><option value="">All movies</option>' +
+                '<option value="Classics">Christmas through 2004</option><option value="Now">Christmas since 2005</option></select></label>' +
+                '<button type="button" class="raised emby-button">Remove</button>';
+            const [name, genre, studio] = line.querySelectorAll('input');
+            name.value = rule.Name || '';
+            genre.value = rule.Genre || '';
+            studio.value = rule.Studio || '';
+            const decade = line.querySelector('select');
+            decade.add(new Option('All decades', 0));
+            for (let y = Math.floor(new Date().getFullYear()/10)*10; y >= 1880; y -= 10)
+                decade.add(new Option(y + 's', y));
+            decade.value = rule.Decade || 0;
+            line.querySelector('.holiday').value = rule.Holiday || '';
+            line.querySelector('button').onclick = () => { line.remove(); add.disabled = false; };
+            rows.append(line);
+            add.disabled = rows.children.length >= 48;
+            return name;
+        }
+        page.addEventListener('pageshow', async () => {
+            save.disabled = add.disabled = true;
+            page.querySelector('#openMovieGuide').href = ApiClient.getUrl('MovieGuide/');
+            message.textContent = '';
+            try {
+                config = await ApiClient.getPluginConfiguration(id);
+                rows.replaceChildren();
+                add.disabled = false;
+                config.Channels.forEach(row);
+                save.disabled = false;
+            } catch { message.textContent = 'Could not load channels.'; }
+        });
+        add.onclick = () => row({}).focus();
+        form.onsubmit = async event => {
+            event.preventDefault();
+            const channels = Array.from(rows.children, line => {
+                const [name, genre, studio] = line.querySelectorAll('input');
+                return {Name: name.value.trim(), Genre: genre.value.trim(), Studio: studio.value.trim(), Decade: Number(line.querySelector('select').value),
+                    Holiday: line.querySelector('.holiday').value};
+            });
+            if (channels.some(c => !c.Name)) {
+                message.textContent = 'Enter a name for each channel.';
+                return;
+            }
+            save.disabled = true;
+            try {
+                await ApiClient.updatePluginConfiguration(id, {...config, Channels: channels});
+                message.textContent = 'Channels saved. Reopen the guide to refresh.';
+            } catch { message.textContent = 'Could not save channels.'; }
+            finally { save.disabled = false; }
+        };
+    })();
+    </script>
+</div>
+</body>
+</html>

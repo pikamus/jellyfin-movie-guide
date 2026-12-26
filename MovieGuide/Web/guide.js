@@ -1,0 +1,418 @@
+'use strict';
+// Keep authentication and playback inside the server's own Jellyfin Web session.
+// Never persist a token, put it in a URL, or issue a command to a different device.
+const $ = selector => document.querySelector(selector);
+const frame = $('iframe');
+const grid = $('#schedule');
+// Load the complete lineup once. SVGs stay in image elements, outside the page DOM.
+const artwork = fetch('stations.json').then(r => r.json()).then(rows => new Map(
+    rows.map(({name, svg}) => [name.toLowerCase(), 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)])
+)).catch(() => new Map());
+let marks = new Map();
+const minute = 60000;
+const clock = new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit'});
+const time = ms => clock.format(ms);
+let owner, selected, offset, nextLoad = 0, loading = false, playing = false, joining = false;
+const now = () => performance.now() + offset;
+const live = slot => slot.StartMs <= now() && now() < slot.EndMs;
+
+function localClient() {
+    try {
+        const client = frame.contentWindow.ApiClient;
+        if (client?.getCurrentUserId() && client.accessToken() &&
+            new URL(client.getUrl('MovieGuide/Status'), location.href).origin === location.origin)
+            return client;
+    } catch { /* Jellyfin Web is loading or has navigated to another origin. */ }
+}
+
+function el(tag, parent, cls, text) {
+    const node = document.createElement(tag);
+    node.className = cls;
+    if (text) node.textContent = text;
+    parent.append(node);
+    return node;
+}
+
+function describe() {
+    if (!selected) return;
+    const {channel, slot} = selected;
+    $('#station').textContent = channel.Number + '  /  ' + channel.Name;
+    $('h2').textContent = slot.Name;
+    $('#when').textContent = time(slot.StartMs) + ' – ' + time(slot.EndMs) + '   ·   ' +
+        (live(slot) ? Math.ceil((slot.EndMs - now()) / minute) + ' min left' : 'Upcoming');
+    $('#about').textContent = slot.Overview || '';
+    $('#watch').disabled = joining || !live(slot);
+    $('#watch').textContent = joining ? 'Joining…' : live(slot) ? '▶   Join live' : 'Starts ' + time(slot.StartMs);
+}
+
+function choose(channel, slot, button) {
+    selected?.button.classList.remove('chosen');
+    selected = {channel, slot, button};
+    button.classList.add('chosen');
+    describe();
+}
+
+function render(channels) {
+    const previous = selected;
+    const focused = grid.contains(document.activeElement);
+    const left = grid.scrollLeft, top = grid.scrollTop;
+    grid.replaceChildren();
+    selected = null;
+    $('#details').hidden = $('nav').hidden = !channels.length;
+    $('#notice').textContent = channels.length ? '' : 'No matching movies. Check your library access and channel rules.';
+    if (!channels.length) return;
+    const unit = 5 / minute;
+    const start = Math.floor(now() / (30 * minute)) * 30 * minute;
+    const width = 12 * 60 * minute * unit;
+    const axis = el('div', grid, 'row axis');
+    el('div', axis, 'label', 'Local time');
+    const ruler = el('div', axis, 'track');
+    ruler.style.width = width + 'px';
+    for (let i = 0; i < 24; ++i) {
+        const tick = el('div', ruler, 'tick', time(start + i * 30 * minute));
+        tick.style.left = i * 150 + 'px';
+    }
+    let pick;
+    for (const channel of channels) {
+        const row = el('div', grid, 'row');
+        const label = el('div', row, 'label');
+        const mark = marks.get(channel.Name.toLowerCase());
+        if (mark) {
+            const logo = el('img', label, 'station-logo');
+            logo.alt = '';
+            logo.src = mark;
+        }
+        const info = el('div', label, 'channel-info');
+        el('b', info, 'channel-number', String(channel.Number));
+        el('span', info, 'channel-name', channel.Name);
+        const track = el('div', row, 'track');
+        track.style.width = width + 'px';
+        for (const slot of [...(channel.Previous || []), ...channel.Programs]) {
+            if (slot.EndMs <= start || (slot.StartMs - start) * unit >= width) continue;
+            const x = Math.max(0, (slot.StartMs - start) * unit);
+            const button = el('button', track, live(slot) ? 'slot live' : 'slot', slot.Name);
+            button.style.left = x + 'px';
+            button.style.width = Math.max(2, Math.min(width, (slot.EndMs - start) * unit) - x - 4) + 'px';
+            button.title = channel.Name + ' · ' + slot.Name + ' · ' + time(slot.StartMs) + ' – ' + time(slot.EndMs);
+            button.setAttribute('aria-label', button.title);
+            el('small', button, '', (live(slot) ? '● Now   ·   ' : '') + time(slot.StartMs));
+            if (slot.EndMs <= now()) {
+                button.disabled = true;
+                button.style.opacity = '0.58';
+                continue;
+            }
+            button.onfocus = () => choose(channel, slot, button);
+            button.onclick = () => {
+                choose(channel, slot, button);
+                if (live(slot)) join();
+            };
+            if (!pick || (channel.Number === previous?.channel.Number &&
+                (slot.StartMs === previous.slot.StartMs || live(slot)))) pick = [channel, slot, button];
+            if (live(slot)) nextLoad = Math.min(nextLoad, slot.EndMs - offset);
+        }
+    }
+    if (pick) {
+        choose(...pick);
+        if (focused) selected.button.focus({preventScroll: true});
+    }
+    grid.scrollTo(left, top);
+}
+
+// Jellyfin Web resolves each command's IDs as a set. Enqueue a repeated
+// airing in the next command so the player's queue matches the schedule.
+function batch(programs, limit) {
+    const ids = [];
+    for (const {Id} of programs) {
+        if (ids.length === limit || ids.includes(Id)) break;
+        ids.push(Id);
+    }
+    return ids;
+}
+
+// Jellyfin Web 12.4 includes the actual queue in its playback-start and
+// playlist-change reports. Observe those calls only for the tuned frame,
+// forwarding them unchanged. Missing reports disable refill, never playback.
+function observeQueue(client, signal, report) {
+    for (const key of ['reportPlaybackStart', 'reportPlaybackProgress', 'reportPlaybackStopped']) {
+        const original = client[key];
+        if (typeof original !== 'function') return false;
+        const own = Object.hasOwn(client, key);
+        function observed(data, ...args) {
+            if (!signal.aborted) {
+                try { report(key, data); } catch { leaveChannel(); }
+            }
+            return original.call(this, data, ...args);
+        }
+        try { client[key] = observed; } catch { return false; }
+        signal.addEventListener('abort', () => {
+            if (client[key] !== observed) return;
+            if (own) client[key] = original;
+            else delete client[key];
+        });
+    }
+    return true;
+}
+
+function trackQueue(initial, lost, ready) {
+    let queue = [], index = 0, active, expected, stopped, drained;
+    const matches = (actual, ids) => actual.length === ids.length &&
+        actual.every((q, i) => q.Id === ids[i] && q.PlaylistItemId &&
+            (!queue[i] || q.PlaylistItemId === queue[i].PlaylistItemId)) &&
+        new Set(actual.map(q => q.PlaylistItemId)).size === actual.length;
+
+    function report(kind, data) {
+        const incoming = data?.NowPlayingQueue;
+        if (kind === 'reportPlaybackStart') {
+            if (active || drained || expected || !data?.PlaySessionId || !Array.isArray(incoming) ||
+                !matches(incoming, queue.length ? queue.map(q => q.Id) : initial)) return lost();
+            // Web Next stops one player and starts another without firing
+            // ended. Match the exact later entry in the acknowledged queue.
+            const at = incoming.findIndex(q => q.PlaylistItemId === data.PlaylistItemId);
+            if (at < 0 || incoming[at].Id !== data.ItemId ||
+                (stopped ? at <= index || stopped.play === data.PlaySessionId : at !== index)) return lost();
+            index = at;
+            queue = incoming.map(({Id, PlaylistItemId}) => ({Id, PlaylistItemId}));
+            active = {play: data.PlaySessionId, entry: data.PlaylistItemId, id: data.ItemId};
+            stopped = undefined;
+            ready();
+            return;
+        }
+        if (!active) return;
+        if (data?.PlaySessionId !== active.play || data.PlaylistItemId !== active.entry ||
+            data.ItemId !== active.id) return lost();
+        if (kind === 'reportPlaybackStopped') {
+            stopped = active;
+            active = undefined;
+            if (expected) lost();
+            return;
+        }
+        if (!incoming) return;
+        if (!Array.isArray(incoming)) return lost();
+        if (matches(incoming, queue.map(q => q.Id))) return;
+        // An HTTP success only means a command was submitted. Adopt a refill
+        // only after Web reports the same prefix and exactly the requested tail.
+        if (!expected || !matches(incoming, expected)) return lost();
+        queue = incoming.map(({Id, PlaylistItemId}) => ({Id, PlaylistItemId}));
+        expected = undefined;
+    }
+    return {
+        report,
+        ended() {
+            if ((!active && !stopped) || expected) return lost();
+            // Only a real media ended event, never a Stop report by itself,
+            // permits a pending request to bridge an empty queue.
+            if (++index === queue.length) drained = active || stopped;
+            active = undefined;
+            stopped = undefined;
+            return true;
+        },
+        exhausted() { return !!drained; },
+        candidate() { return !expected && queue.length - index <= 3 ? active || drained : undefined; },
+        tail() { return queue.at(-1)?.Id; },
+        expect(next) { expected = queue.map(q => q.Id).concat(next); },
+        awaiting() { return !!expected; }
+    };
+}
+
+let tuned;
+function leaveChannel() {
+    tuned?.abort();
+    tuned = undefined;
+}
+
+// Listen to this tab's player only. Repeated playing events after a seek
+// must never enqueue the same batch twice, or restart a stopped player.
+function follow(client, session, channel, ids) {
+    leaveChannel();
+    tuned = new AbortController();
+    const {signal} = tuned;
+    const current = () => !signal.aborted && client === localClient() && client.getCurrentUserId() === owner;
+    const doc = frame.contentDocument;
+    const ident = el('div', document.body, 'ident', channel.Name);
+    const mark = marks.get(channel.Name.toLowerCase());
+    if (mark) {
+        const image = new Image();
+        image.src = mark;
+        image.alt = channel.Name;
+        ident.replaceChildren(image);
+    }
+    const reveal = () => { ident.hidden = true; };
+    let timer;
+    function tune() {
+        clearTimeout(timer);
+        ident.hidden = false;
+        timer = setTimeout(reveal, 8000);
+    }
+    signal.addEventListener('abort', () => { clearTimeout(timer); ident.remove(); });
+    tune();
+    const lost = () => { if (!signal.aborted) leaveChannel(); };
+    let video, lastRequest, acknowledgement;
+    const state = trackQueue(ids, lost, () => {
+        clearTimeout(acknowledgement);
+        if (video && !video.paused) refill();
+    });
+    if (!observeQueue(client, signal, state.report)) return lost();
+    signal.addEventListener('abort', () => clearTimeout(acknowledgement));
+    acknowledgement = setTimeout(lost, 30000);
+    // A user action while the final film is over cancels any delayed restart.
+    const cancelDelayed = () => { if (state.exhausted()) lost(); };
+    for (const event of ['pointerdown', 'keydown']) {
+        doc.addEventListener(event, cancelDelayed, {capture: true, signal});
+    }
+    doc.addEventListener('ended', e => {
+        if (e.target !== video) return;
+        video = undefined;
+        if (!state.ended()) return;
+        tune();
+        if (state.exhausted()) {
+            clearTimeout(acknowledgement);
+            acknowledgement = setTimeout(lost, 15000);
+            refill();
+        }
+    }, {capture: true, signal});
+    doc.addEventListener('playing', e => {
+        if (e.target.tagName !== 'VIDEO') return;
+        if (state.exhausted() || (video && video !== e.target && !video.paused)) return lost();
+        video = e.target;
+        reveal();
+        refill();
+    }, {capture: true, signal});
+
+    async function refill() {
+        const ticket = state.candidate();
+        if (!ticket || ticket === lastRequest || !current()) return;
+        lastRequest = ticket;
+        const valid = () => current() && state.candidate() === ticket;
+        try {
+            const response = await fetch('Next?number=' + channel.Number + '&after=' + encodeURIComponent(state.tail()), {
+                headers: {Authorization: 'MediaBrowser Token="' + client.accessToken() + '"'},
+                signal, redirect: 'error'
+            });
+            if (!response.ok || !valid()) return;
+            const row = (await response.json()).Channels[0];
+            if (row.Number !== channel.Number || row.Name !== channel.Name || !valid()) return;
+            const next = batch(row.Programs, 8);
+            if (!next.length) return;
+            for (const delay of [650, 1500, 3000]) {
+                await new Promise(resolve => setTimeout(resolve, delay));
+                if (!valid()) return;
+                const sessions = await client.getSessions({deviceId: client.deviceId()});
+                const mine = sessions.find(s => s.Id === session.Id && s.DeviceId === session.DeviceId && s.UserId === owner);
+                if (!valid() || !mine) return;
+                if (state.exhausted()) {
+                    // PlayLast cannot wake an empty Web queue. Only hand off
+                    // after this exact session has acknowledged it is idle.
+                    if (mine.NowPlayingItem) {
+                        if (mine.PlaylistItemId !== ticket.entry || mine.NowPlayingItem.Id !== ticket.id) return lost();
+                        continue;
+                    }
+                    follow(client, mine, channel, next);
+                    await client.sendPlayCommand(session.Id, {
+                        ItemIds: next.join(','), PlayCommand: 'PlayNow', StartPositionTicks: 0
+                    });
+                    return;
+                }
+                if (!video || video.paused) return;
+                if (mine.NowPlayingItem?.Id !== ticket.id || mine.PlaylistItemId !== ticket.entry) continue;
+                state.expect(next);
+                acknowledgement = setTimeout(() => { if (state.awaiting()) lost(); }, 10000);
+                await client.sendPlayCommand(session.Id, {ItemIds: next.join(','), PlayCommand: 'PlayLast'});
+                break;
+            }
+        } catch { if (state.awaiting()) lost(); }
+    }
+}
+
+async function join() {
+    if (joining || !selected || !live(selected.slot)) return;
+    const {channel, slot} = selected;
+    const client = localClient();
+    if (!client || owner !== client.getCurrentUserId()) return;
+    joining = true;
+    describe();
+    try {
+        const device = client.deviceId();
+        const sessions = await client.getSessions({deviceId: device});
+        const mine = sessions.find(s => s.DeviceId === device && s.UserId === owner);
+        if (!mine || client !== localClient() || client.getCurrentUserId() !== owner || !live(slot))
+            throw Error();
+        // Jellyfin Web owns the queue and naturally cancels it on Stop. The offset
+        // applies only to the current movie, never to the following features.
+        const ids = batch(channel.Programs.slice(channel.Programs.indexOf(slot)), 3);
+        follow(client, mine, channel, ids);
+        await client.sendPlayCommand(mine.Id, {ItemIds: ids.join(','), PlayCommand: 'PlayNow',
+            StartPositionTicks: Math.floor((now() - slot.StartMs) * 10000)});
+        playing = true;
+        $('main').hidden = true;
+        $('#back').hidden = false;
+        frame.inert = false;
+        frame.focus();
+    } catch {
+        leaveChannel();
+        $('#notice').textContent = 'Could not join this movie. Check playback permissions and your Jellyfin Web connection.';
+    } finally {
+        joining = false;
+        describe();
+    }
+}
+
+async function update() {
+    if (playing || joining || loading || document.hidden) return;
+    const client = localClient();
+    const user = client?.getCurrentUserId();
+    if (owner !== user) {
+        owner = user;
+        frame.inert = false;
+        $('main').hidden = true;
+        render([]);
+        nextLoad = 0;
+    }
+    if (!user) return;
+    if (performance.now() >= nextLoad) {
+        loading = true;
+        try {
+            const response = await fetch('Schedule', {headers: {
+                Authorization: 'MediaBrowser Token="' + client.accessToken() + '"'
+            }, redirect: 'error'});
+            if (!response.ok) throw Error();
+            const data = await response.json();
+            marks = await artwork;
+            if (localClient()?.getCurrentUserId() !== user) return;
+            offset = data.NowMs - performance.now();
+            nextLoad = performance.now() + 5 * minute;
+            render(data.Channels);
+        } catch {
+            render([]);
+            $('#notice').textContent = 'Guide unavailable. Retrying in 15 seconds…';
+            nextLoad = performance.now() + 15000;
+        } finally {
+            loading = false;
+        }
+        frame.inert = true;
+        $('main').hidden = false;
+    }
+    if (offset !== undefined) $('#clock').textContent = time(now());
+    describe();
+}
+
+$('#watch').onclick = join;
+$('#now').onclick = () => {
+    grid.scrollLeft = 0;
+    (selected?.button.parentNode.querySelector('.live') || grid.querySelector('.live'))?.focus();
+};
+$('#earlier').onclick = () => grid.scrollBy(-300, 0);
+$('#later').onclick = () => grid.scrollBy(300, 0);
+$('#back').onclick = () => {
+    leaveChannel();
+    $('#back').hidden = true;
+    frame.onload = () => {
+        frame.onload = null;
+        playing = false;
+        nextLoad = 0;
+        update();
+    };
+    // Unload the player so returning to the guide never leaves a hidden stream.
+    frame.src = '../web/index.html';
+};
+document.addEventListener('visibilitychange', () => { nextLoad = 0; update(); });
+setInterval(update, 1000);
