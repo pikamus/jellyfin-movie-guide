@@ -32,7 +32,10 @@ The installer saves the original index in a sibling `movie-guide-backups`
 directory, adds a versioned local script and updates only the index hook.
 Reopen Desktop or hard-refresh Web. Sign in to the same server, choose
 **Movie Guide** beside Favorites (a grid icon on narrow screens), then
-**Join live**. The guide uses the current player, including Desktop's MPV.
+**Join live**. In the LG app's TV layout, navigate to Movie Guide beside Search. Use
+Left/Right for films, Up/Down for channels, OK to join a live film and
+Back to leave the guide. Up from the first channel reaches Now.
+The guide uses the current player, including Desktop's MPV.
 Up Next uses a closing Outro segment when available or the last 30 seconds.
 Tested with Web 12.4 and Jellyfin Desktop 2.0.0-dev on Windows. Clients
 with a bundled web interface may not load the server's changes.

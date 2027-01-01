@@ -2,7 +2,7 @@
 // Keep authentication and playback inside the server's own Jellyfin Web session.
 // Never persist a token, put it in a URL, or issue a command to a different device.
 const embedded = typeof integration !== 'undefined' ? integration : null;
-const surface = embedded?.root || document;
+const surface = embedded ? embedded.root : document;
 const $ = selector => surface.querySelector(selector);
 function endpoint(path) {
     if (!embedded) return path;
@@ -27,7 +27,7 @@ const live = slot => slot.StartMs <= now() && now() < slot.EndMs;
 function localClient() {
     try {
         const client = embedded ? window.ApiClient : frame.contentWindow.ApiClient;
-        if (client?.getCurrentUserId() && client.accessToken() &&
+        if (client && client.getCurrentUserId() && client.accessToken() &&
             new URL(client.getUrl('MovieGuide/Status'), location.href).origin === location.origin)
             return client;
     } catch { /* Jellyfin Web is loading or has navigated to another origin. */ }
@@ -54,7 +54,7 @@ function describe() {
 }
 
 function choose(channel, slot, button) {
-    selected?.button.classList.remove('chosen');
+    if (selected) selected.button.classList.remove('chosen');
     selected = {channel, slot, button};
     button.classList.add('chosen');
     describe();
@@ -114,14 +114,17 @@ function render(channels) {
                 choose(channel, slot, button);
                 if (live(slot)) join();
             };
-            if (!pick || (channel.Number === previous?.channel.Number &&
+            if (!pick || (previous && channel.Number === previous.channel.Number &&
                 (slot.StartMs === previous.slot.StartMs || live(slot)))) pick = [channel, slot, button];
             if (live(slot)) nextLoad = Math.min(nextLoad, slot.EndMs - offset);
         }
     }
     if (pick) {
         choose(...pick);
-        if (focused) selected.button.focus({preventScroll: true});
+        if (focused || (embedded && embedded.tv && embedded.dialog.open && embedded.focusGrid)) {
+            selected.button.focus({preventScroll: true});
+            if (embedded) embedded.focusGrid = false;
+        }
     }
     grid.scrollTo(left, top);
 }
@@ -144,7 +147,7 @@ function observeQueue(client, signal, report) {
     for (const key of ['reportPlaybackStart', 'reportPlaybackProgress', 'reportPlaybackStopped']) {
         const original = client[key];
         if (typeof original !== 'function') return false;
-        const own = Object.hasOwn(client, key);
+        const own = Object.prototype.hasOwnProperty.call(client, key);
         function observed(data, ...args) {
             if (!signal.aborted) {
                 try { report(key, data); } catch { leaveChannel(); }
@@ -169,13 +172,14 @@ function trackQueue(initial, lost, ready, allowDirect = false) {
         new Set(actual.map(q => q.PlaylistItemId)).size === actual.length;
 
     function report(kind, data) {
-        const incoming = data?.NowPlayingQueue;
+        if (!data) return lost();
+        const incoming = data.NowPlayingQueue;
         if (kind === 'reportPlaybackStart') {
             // Jellyfin 12.4 can report DirectPlay with an empty play ID. Only the
             // integrated tab can use this mode. Its live session and every queue
             // entry still have to match, and a drained queue can never restart.
-            const direct = allowDirect && data?.PlayMethod === 'DirectPlay' && data.PlaySessionId === '';
-            if (active || drained || expected || (!data?.PlaySessionId && !direct) || !Array.isArray(incoming) ||
+            const direct = allowDirect && data.PlayMethod === 'DirectPlay' && data.PlaySessionId === '';
+            if (active || drained || expected || (!data.PlaySessionId && !direct) || !Array.isArray(incoming) ||
                 !matches(incoming, queue.length ? queue.map(q => q.Id) : initial)) return lost();
             // Web Next stops one player and starts another without firing
             // ended. Match the exact later entry in the acknowledged queue.
@@ -190,7 +194,7 @@ function trackQueue(initial, lost, ready, allowDirect = false) {
             return;
         }
         if (!active) return;
-        if (data?.PlaySessionId !== active.play || data.PlaylistItemId !== active.entry ||
+        if (data.PlaySessionId !== active.play || data.PlaylistItemId !== active.entry ||
             data.ItemId !== active.id) return lost();
         if (kind === 'reportPlaybackStopped') {
             stopped = active;
@@ -222,9 +226,9 @@ function trackQueue(initial, lost, ready, allowDirect = false) {
             return true;
         },
         exhausted() { return !!drained; },
-        upcoming() { return active && queue[index + 1]?.Id; },
+        upcoming() { return active && queue[index + 1] && queue[index + 1].Id; },
         candidate() { return !expected && queue.length - index <= 3 ? active || drained : undefined; },
-        tail() { return queue.at(-1)?.Id; },
+        tail() { return queue.length ? queue[queue.length - 1].Id : undefined; },
         expect(next) { expected = queue.map(q => q.Id).concat(next); },
         awaiting() { return !!expected; }
     };
@@ -232,7 +236,7 @@ function trackQueue(initial, lost, ready, allowDirect = false) {
 
 let tuned;
 function leaveChannel() {
-    tuned?.abort();
+    if (tuned) tuned.abort();
     tuned = undefined;
 }
 
@@ -252,7 +256,7 @@ function follow(client, session, channel, ids) {
         image.alt = channel.Name;
         ident.replaceChildren(image);
     }
-    const desktop = embedded && !!window.NativeShell;
+    const maskControls = embedded && (embedded.tv || !!window.NativeShell);
     let timer, poll;
     function reveal() {
         clearTimeout(timer);
@@ -286,16 +290,16 @@ function follow(client, session, channel, ids) {
     const state = trackQueue(ids, lost, () => {
         clearTimeout(acknowledgement);
         // Desktop MPV reports playback to Jellyfin without an HTML video element.
-        if (desktop) coverControls();
+        if (maskControls) coverControls();
         else if (embedded) reveal();
         if (embedded || (video && !video.paused)) refill();
     }, !!embedded);
-    const preview = embedded?.preview(client, channel, signal);
+    const preview = embedded && embedded.preview(client, channel, signal);
     if (!observeQueue(client, signal, (kind, data) => {
         state.report(kind, data);
         if (signal.aborted || !embedded) return;
         if (kind === 'reportPlaybackStopped') {
-            if (desktop) reveal();
+            if (maskControls) reveal();
             // Permit a normal MPV handoff, then detach on a manual stop.
             clearTimeout(acknowledgement);
             acknowledgement = setTimeout(lost, 30000);
@@ -305,12 +309,17 @@ function follow(client, session, channel, ids) {
     signal.addEventListener('abort', () => clearTimeout(acknowledgement));
     acknowledgement = setTimeout(lost, 30000);
     // A user action while the final film is over cancels any delayed restart.
+    // Chromium 68 ignores the signal option on DOM event listeners.
+    function listen(type, handler) {
+        doc.addEventListener(type, handler, true);
+        signal.addEventListener('abort', () => doc.removeEventListener(type, handler, true));
+    }
     const cancelDelayed = () => { if (state.exhausted()) lost(); };
     for (const event of ['pointerdown', 'keydown']) {
-        if (desktop) doc.addEventListener(event, reveal, {capture: true, signal});
-        doc.addEventListener(event, cancelDelayed, {capture: true, signal});
+        if (maskControls) listen(event, reveal);
+        listen(event, cancelDelayed);
     }
-    doc.addEventListener('ended', e => {
+    listen('ended', e => {
         if (e.target !== video) return;
         video = undefined;
         if (!state.ended()) return;
@@ -320,14 +329,14 @@ function follow(client, session, channel, ids) {
             acknowledgement = setTimeout(lost, 15000);
             refill();
         }
-    }, {capture: true, signal});
-    doc.addEventListener('playing', e => {
+    });
+    listen('playing', e => {
         if (e.target.tagName !== 'VIDEO') return;
         if (state.exhausted() || (video && video !== e.target && !video.paused)) return lost();
         video = e.target;
-        if (!desktop) reveal();
+        if (!maskControls) reveal();
         refill();
-    }, {capture: true, signal});
+    });
 
     async function refill() {
         const ticket = state.candidate();
@@ -364,8 +373,8 @@ function follow(client, session, channel, ids) {
                     return;
                 }
                 if (!embedded && (!video || video.paused)) return;
-                if (mine.NowPlayingItem?.Id !== ticket.id || mine.PlaylistItemId !== ticket.entry) continue;
-                preview?.add(row.Programs);
+                if (!mine.NowPlayingItem || mine.NowPlayingItem.Id !== ticket.id || mine.PlaylistItemId !== ticket.entry) continue;
+                if (preview) preview.add(row.Programs);
                 state.expect(next);
                 acknowledgement = setTimeout(() => { if (state.awaiting()) lost(); }, 10000);
                 await client.sendPlayCommand(session.Id, {ItemIds: next.join(','), PlayCommand: 'PlayLast'});
@@ -387,7 +396,7 @@ async function join() {
         const device = client.deviceId();
         const sessions = await client.getSessions({deviceId: device});
         const mine = sessions.find(s => s.DeviceId === device && s.UserId === owner);
-        if (!mine || owner !== account || selected?.slot !== slot || client !== localClient() || client.getCurrentUserId() !== owner || !live(slot) ||
+        if (!mine || owner !== account || !selected || selected.slot !== slot || client !== localClient() || client.getCurrentUserId() !== owner || !live(slot) ||
             (embedded && !embedded.dialog.open)) throw Error();
         // Jellyfin Web owns the queue and naturally cancels it on Stop. The offset
         // applies only to the current movie, never to the following features.
@@ -417,7 +426,7 @@ async function join() {
 async function update() {
     if (playing || joining || loading || document.hidden || (embedded && !embedded.dialog.open)) return;
     const client = localClient();
-    const user = client?.getCurrentUserId();
+    const user = client && client.getCurrentUserId();
     if (owner !== user) {
         owner = user;
         if (frame) frame.inert = false;
@@ -438,6 +447,7 @@ async function update() {
             if (localClient() !== client || client.getCurrentUserId() !== user || owner !== user) return;
             offset = data.NowMs - performance.now();
             nextLoad = performance.now() + 5 * minute;
+            $('main').hidden = false;
             render(data.Channels);
         } catch {
             if (owner !== user) return;
@@ -475,7 +485,7 @@ function collapse() {
 expand.onclick = async () => {
     if (expanded) return collapse();
     setExpanded(true);
-    if (!document.fullscreenEnabled || document.fullscreenElement) return;
+    if ((embedded && embedded.tv) || !document.fullscreenEnabled || document.fullscreenElement) return;
     try {
         await document.documentElement.requestFullscreen();
         ownsScreen = document.fullscreenElement === document.documentElement;
@@ -492,12 +502,14 @@ if (embedded) embedded.dialog.addEventListener('close', collapse);
 $('#watch').onclick = join;
 $('#now').onclick = () => {
     grid.scrollLeft = 0;
-    (selected?.button.parentNode.querySelector('.live') || grid.querySelector('.live'))?.focus();
+    const target = (selected && selected.button.parentNode.querySelector('.live')) || grid.querySelector('.live');
+    if (target) target.focus();
 };
 $('#earlier').onclick = () => grid.scrollBy(-300, 0);
 $('#later').onclick = () => grid.scrollBy(300, 0);
 if (embedded) {
     embedded.open = () => {
+        embedded.focusGrid = true;
         nextLoad = 0;
         update();
     };

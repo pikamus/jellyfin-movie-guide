@@ -1,7 +1,11 @@
 // Installed next to Jellyfin Web's index.html. Keep the host's player, session and router.
 (() => {
     'use strict';
-    if (window !== window.top || document.getElementById('movieGuideHost')) return;
+    // LG hosts Web in contentFrame. Exclude the standalone guide's player.
+    const lg = /web[o0]s/i.test(navigator.userAgent);
+    if (window !== window.top && (!lg || /\/MovieGuide\/(?:index\.html)?$/i.test(
+        document.referrer.split(/[?#]/)[0]))) return;
+    if (document.getElementById('movieGuideHost')) return;
     const host = document.createElement('div');
     host.id = 'movieGuideHost';
     document.body.append(host);
@@ -14,7 +18,7 @@
     button.setAttribute('aria-haspopup', 'dialog');
     button.innerHTML = '<svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="15" rx="2"/><path d="M2 9h20M2 14h20M8 4v15m7-10v5m2 0v5"/></svg><span>Movie Guide</span>';
     const style = document.createElement('style');
-    style.textContent = '#movieGuideButton{display:inline-flex;align-items:center;gap:.45em;white-space:nowrap;cursor:pointer;color:inherit;background:none;border:0;border-radius:.5em;font:inherit;font-weight:500;padding:.55em .7em;line-height:1.5;-webkit-app-region:no-drag}#movieGuideButton:is(:hover,:focus-visible){background:#ffffff20;color:#61d7ff}#movieGuideButton.compact span{display:none}';
+    style.textContent = '#movieGuideButton{display:inline-flex;align-items:center;gap:.45em;white-space:nowrap;cursor:pointer;color:inherit;background:none;border:0;border-radius:.5em;font:inherit;font-weight:500;padding:.55em .7em;line-height:1.5;-webkit-app-region:no-drag}#movieGuideButton.tvGuide{margin:0 .35em;font-size:.88em}#movieGuideButton.tvGuide svg{margin-right:.35em}#movieGuideButton:hover,#movieGuideButton:focus{background:#ffffff20;color:#61d7ff}#movieGuideButton.compact span{display:none}';
     document.head.append(style);
     let user, client, mounted, pending;
     const dialog = document.createElement('dialog');
@@ -94,11 +98,15 @@
         return {add, report};
     }
 
+    function isTV() {
+        return lg || document.documentElement.classList.contains('layout-tv');
+    }
     function mount() {
         const sheet = document.createElement('style');
-        sheet.textContent = /* GUIDE_CSS */ + '\n:host{font:16px system-ui,sans-serif} dialog{background:#0a101c;color:#f7fbff;border:none;padding:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0} dialog::backdrop{background:#0a101c} .ident{z-index:2147483646} aside{position:fixed;right:4vw;bottom:15vh;pointer-events:none;z-index:2147483645;background:#101927f5;color:white;padding:12px;border-radius:12px;box-shadow:0 4px 24px #0008;max-width:min(380px,80vw)} aside:not([hidden]){display:flex;gap:14px;align-items:center} aside img{width:64px;border-radius:5px} aside small{color:#70dcff;letter-spacing:.1em} aside strong{display:block;font-size:20px;margin-top:6px}';
+        sheet.textContent = /* GUIDE_CSS */ + '\n:host{font:16px system-ui,sans-serif} dialog{background:#0a101c;color:#f7fbff;border:none;padding:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0} dialog::backdrop{background:#0a101c} .ident{z-index:2147483646} aside{position:fixed;right:4vw;bottom:15vh;pointer-events:none;z-index:2147483645;background:#101927f5;color:white;padding:12px;border-radius:12px;box-shadow:0 4px 24px #0008;max-width:380px;max-width:min(380px,80vw)} aside:not([hidden]){display:flex;gap:14px;align-items:center} aside img{width:64px;border-radius:5px} aside small{color:#70dcff;letter-spacing:.1em} aside strong{display:block;font-size:20px;margin-top:6px}';
         dialog.innerHTML = '' /* GUIDE_HTML */;
         root.append(sheet, dialog);
+        if (isTV()) dialog.classList.add('tv');
         const close = document.createElement('button');
         close.id = 'close';
         close.textContent = 'Close';
@@ -106,14 +114,111 @@
         dialog.querySelector('header').append(close);
         // Events from a guide control must not also trigger Jellyfin's playback shortcuts.
         dialog.onkeydown = e => e.stopPropagation();
-        const integration = {root, dialog, preview};
+        const integration = {root, dialog, preview, tv: isTV()};
         /* GUIDE_JS */
         return integration;
     }
 
+    // Keep the same point in time when moving between different-length films.
+    let cursor, lastSlot;
+    function move(key) {
+        const active = root.activeElement;
+        const grid = root.querySelector('#schedule');
+        const live = grid.querySelector('.chosen') || grid.querySelector('.live');
+        const groups = ['header', '#details', 'nav'].map(selector =>
+            Array.from(root.querySelectorAll(selector + ' button')).filter(b => b.offsetWidth && !b.disabled)
+        ).filter(group => group.length);
+        const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+        const step = key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 1;
+        function focus(target) {
+            if (!target) return;
+            target.focus({preventScroll: true});
+            if (!target.classList.contains('slot')) return;
+            const label = grid.querySelector('.axis .label').offsetWidth;
+            const left = target.offsetLeft;
+            const width = grid.clientWidth - label;
+            if (left < grid.scrollLeft) grid.scrollLeft = left;
+            else if (left + target.offsetWidth > grid.scrollLeft + width)
+                grid.scrollLeft = Math.min(left, left + target.offsetWidth - width);
+            const bounds = grid.getBoundingClientRect(), box = target.getBoundingClientRect();
+            const top = bounds.top + grid.querySelector('.axis').offsetHeight;
+            if (box.top < top) grid.scrollTop += box.top - top;
+            else if (box.bottom > bounds.top + grid.clientHeight)
+                grid.scrollTop += box.bottom - bounds.top - grid.clientHeight;
+        }
+        if (!active || !active.classList.contains('slot')) {
+            const i = groups.findIndex(group => group.includes(active));
+            if (i < 0) return focus(live || groups[0][0]);
+            if (horizontal) return focus(groups[i][groups[i].indexOf(active) + step]);
+            const group = groups[i + step];
+            return focus(group ? group[Math.floor(group.length / 2)] : step > 0 && live);
+        }
+        if (horizontal) {
+            lastSlot = null;
+            const sibling = step < 0 ? active.previousElementSibling : active.nextElementSibling;
+            if (sibling && !sibling.disabled) focus(sibling);
+            return;
+        }
+        const row = active.closest('.row');
+        const adjacent = step < 0 ? row.previousElementSibling : row.nextElementSibling;
+        if (!adjacent) return;
+        if (adjacent.classList.contains('axis')) return focus(root.querySelector('#now'));
+        const slots = Array.from(adjacent.querySelectorAll('.slot:not(:disabled)'));
+        if (active !== lastSlot) cursor = active.classList.contains('live') ? 0 :
+            active.offsetLeft + active.offsetWidth / 2;
+        const distance = b => Math.max(0, b.offsetLeft - cursor, cursor - b.offsetLeft - b.offsetWidth);
+        lastSlot = slots.sort((a, b) => distance(a) - distance(b))[0];
+        focus(lastSlot);
+    }
+    let consumed;
+    addEventListener('keydown', e => {
+        if (!dialog.open) {
+            // The TV spatial navigator can jump over a wide text button.
+            const active = document.activeElement;
+            if (!isTV() || !active || !active.parentElement || active.parentElement !== button.parentElement ||
+                !button.closest('.headerRight') || !button.offsetWidth) return;
+            const buttons = Array.from(button.parentElement.querySelectorAll('button')).filter(b => b.offsetWidth && !b.disabled);
+            const index = buttons.indexOf(button);
+            const left = buttons[index - 1], right = buttons[index + 1];
+            let target;
+            if (e.key === 'ArrowRight' || e.keyCode === 39)
+                target = active === left ? button : active === button ? right : null;
+            if (e.key === 'ArrowLeft' || e.keyCode === 37)
+                target = active === right ? button : active === button ? left : null;
+            if (target && target.offsetWidth) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                target.focus();
+            }
+            return;
+        }
+        if (!mounted || !mounted.tv) return;
+        const key = ({13:'Enter', 37:'ArrowLeft', 38:'ArrowUp', 39:'ArrowRight', 40:'ArrowDown',
+            461:'Back', 27:'Back', 8:'Back'})[e.keyCode] || e.key;
+        if (!['Enter','Back','GoBack','BrowserBack','Escape','Backspace','ArrowLeft','ArrowRight',
+            'ArrowUp','ArrowDown'].includes(key)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        consumed = e.keyCode;
+        if (key.startsWith('Arrow')) move(key);
+        else if (!e.repeat && key === 'Enter') {
+            const target = root.activeElement;
+            if (target && target.tagName === 'BUTTON') target.click();
+        } else if (!e.repeat) dialog.close();
+    }, true);
+    addEventListener('keyup', e => {
+        if (consumed !== e.keyCode) return;
+        consumed = undefined;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }, true);
+    dialog.addEventListener('close', () => {
+        lastSlot = null;
+        if (isTV() && button.isConnected && !location.hash.startsWith('#/video')) button.focus();
+    });
     button.onclick = () => {
         if (!user || window.ApiClient !== client || client.getCurrentUserId() !== user) return;
-        mounted ??= mount();
+        if (!mounted) mounted = mount();
         dialog.showModal();
         mounted.open();
     };
@@ -121,17 +226,19 @@
         pending = false;
         if (!user) return;
         const toolbar = document.querySelector('header .MuiToolbar-root');
-        const tabs = toolbar?.querySelector('a[href^="#/home?tab="]')?.parentElement;
-        const search = toolbar?.querySelector('a[href="#/search"]') || document.querySelector('.headerRight .headerSearchButton');
+        const tab = toolbar && toolbar.querySelector('a[href^="#/home?tab="]');
+        const tabs = tab && tab.parentElement;
+        const search = toolbar && toolbar.querySelector('a[href="#/search"]') || document.querySelector('.headerRight .headerSearchButton');
         const wide = tabs && tabs.offsetWidth && innerWidth >= 900;
-        const target = wide ? tabs : search?.parentElement;
+        const target = wide ? tabs : search && search.parentElement;
         if (!target) { button.remove(); return; }
         if (button.parentElement !== target) {
             button.className = wide ? tabs.querySelector('a[href^="#/home?tab="]').className : '';
             if (wide) tabs.querySelector('a[href^="#/home?tab="]').after(button);
             else target.insertBefore(button, search);
         }
-        button.classList.toggle('compact', !wide);
+        button.classList.toggle('compact', !wide && !isTV());
+        button.classList.toggle('tvGuide', isTV());
     }
     function schedule() {
         if (!pending && user) { pending = true; setTimeout(place, 50); }
@@ -140,19 +247,19 @@
         const next = window.ApiClient;
         let id;
         try {
-            if (next?.accessToken() && new URL(next.getUrl('MovieGuide/Status'), location.href).origin === location.origin)
+            if (next && next.accessToken() && new URL(next.getUrl('MovieGuide/Status'), location.href).origin === location.origin)
                 id = next.getCurrentUserId();
         } catch { /* The server is being changed. */ }
         if (user === id && client === next) return;
         if (dialog.open) dialog.close();
-        mounted?.clear();
+        if (mounted) mounted.clear();
         button.remove();
         user = id;
         client = next;
         schedule();
     }
     const observer = new MutationObserver(records => {
-        if (!button.isConnected || records.some(r => r.target.closest?.('header'))) schedule();
+        if (!button.isConnected || records.some(r => r.target.closest && r.target.closest('header'))) schedule();
     });
     observer.observe(document.body, {childList: true, subtree: true});
     addEventListener('resize', schedule);

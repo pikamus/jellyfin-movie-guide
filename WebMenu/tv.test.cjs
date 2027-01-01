@@ -1,0 +1,59 @@
+// Optional browser test. With playwright-core and Chrome installed:
+// python WebMenu/install.py --build menu.js && node WebMenu/tv.test.cjs menu.js
+const {chromium} = require('playwright-core');
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+
+test('LG frame supports remote navigation and restores header focus', async t => {
+    const browser = await chromium.launch({channel: 'chrome'});
+    t.after(() => browser.close());
+    const page = await browser.newPage({
+        viewport: {width: 1920, height: 1080},
+        userAgent: 'Mozilla/5.0 (Web0S; Linux/SmartTV) Chrome/68.0.3440.106 Safari/537.36 WebAppManager'
+    });
+    page.setDefaultTimeout(3000);
+    await page.route('http://fixture/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: route.request().url().endsWith('/app') ?
+            '<iframe id="contentFrame" width="1900" height="1060" src="/web/index.html"></iframe>' :
+            '<html class="layout-tv"><div class="headerRight"><button id="sync">SyncPlay</button>' +
+            '<button hidden>Cast</button><button class="headerSearchButton">Search</button></div></html>'
+    }));
+    await page.goto('http://fixture/app');
+    const frame = page.frames()[1];
+    await frame.evaluate(() => {
+        window.ApiClient = {getUrl: path => '/' + path, getCurrentUserId: () => 1, accessToken: () => 'fixture'};
+        const now = Date.now();
+        const channels = Array.from({length: 22}, (_, i) => ({
+            Name: 'Channel ' + i, Number: i + 1,
+            Programs: [
+                {Name: 'Film', StartMs: now - 600000, EndMs: now + 3600000},
+                {Name: 'Later', StartMs: now + 3600000, EndMs: now + 7200000}
+            ]
+        }));
+        window.fetch = async path => ({ok: true, json: async () =>
+            path.includes('stations') ? [] : {NowMs: now, Channels: channels}});
+    });
+    await frame.addScriptTag({path: process.argv[2]});
+    await frame.locator('#movieGuideButton').waitFor();
+    await frame.locator('#sync').focus();
+    const press = key => page.keyboard.press(key);
+    await press('ArrowRight');
+    await press('Enter');
+    await frame.locator('.slot.live').first().waitFor();
+    const position = () => frame.evaluate(() => {
+        const root = document.querySelector('#movieGuideHost').shadowRoot;
+        return [...root.querySelectorAll('.slot')].indexOf(root.activeElement);
+    });
+    assert.equal(await position(), 0);
+    await press('ArrowRight');
+    assert.equal(await position(), 1);
+    await press('ArrowDown');
+    assert.equal(await position(), 3);
+    await press('ArrowLeft');
+    await press('ArrowUp');
+    assert.equal(await position(), 0);
+    await frame.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', {keyCode: 461})));
+    await frame.locator('dialog').waitFor({state: 'hidden'});
+    await frame.locator('#movieGuideButton:focus').waitFor();
+});
