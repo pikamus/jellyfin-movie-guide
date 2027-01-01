@@ -1,11 +1,19 @@
 'use strict';
 // Keep authentication and playback inside the server's own Jellyfin Web session.
 // Never persist a token, put it in a URL, or issue a command to a different device.
-const $ = selector => document.querySelector(selector);
+const embedded = typeof integration !== 'undefined' ? integration : null;
+const surface = embedded?.root || document;
+const $ = selector => surface.querySelector(selector);
+function endpoint(path) {
+    if (!embedded) return path;
+    const url = new URL(window.ApiClient.getUrl('MovieGuide/' + path), location.href);
+    if (url.origin !== location.origin) throw Error('Unexpected Movie Guide origin');
+    return url.href;
+}
 const frame = $('iframe');
 const grid = $('#schedule');
 // Load the complete lineup once. SVGs stay in image elements, outside the page DOM.
-const artwork = fetch('stations.json').then(r => r.json()).then(rows => new Map(
+const artwork = fetch(endpoint('stations.json'), {redirect: 'error'}).then(r => r.json()).then(rows => new Map(
     rows.map(({name, svg}) => [name.toLowerCase(), 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)])
 )).catch(() => new Map());
 let marks = new Map();
@@ -18,7 +26,7 @@ const live = slot => slot.StartMs <= now() && now() < slot.EndMs;
 
 function localClient() {
     try {
-        const client = frame.contentWindow.ApiClient;
+        const client = embedded ? window.ApiClient : frame.contentWindow.ApiClient;
         if (client?.getCurrentUserId() && client.accessToken() &&
             new URL(client.getUrl('MovieGuide/Status'), location.href).origin === location.origin)
             return client;
@@ -54,7 +62,7 @@ function choose(channel, slot, button) {
 
 function render(channels) {
     const previous = selected;
-    const focused = grid.contains(document.activeElement);
+    const focused = grid.contains(surface.activeElement);
     const left = grid.scrollLeft, top = grid.scrollTop;
     grid.replaceChildren();
     selected = null;
@@ -153,7 +161,7 @@ function observeQueue(client, signal, report) {
     return true;
 }
 
-function trackQueue(initial, lost, ready) {
+function trackQueue(initial, lost, ready, allowDirect = false) {
     let queue = [], index = 0, active, expected, stopped, drained;
     const matches = (actual, ids) => actual.length === ids.length &&
         actual.every((q, i) => q.Id === ids[i] && q.PlaylistItemId &&
@@ -163,13 +171,17 @@ function trackQueue(initial, lost, ready) {
     function report(kind, data) {
         const incoming = data?.NowPlayingQueue;
         if (kind === 'reportPlaybackStart') {
-            if (active || drained || expected || !data?.PlaySessionId || !Array.isArray(incoming) ||
+            // Jellyfin 12.4 can report DirectPlay with an empty play ID. Only the
+            // integrated tab can use this mode. Its live session and every queue
+            // entry still have to match, and a drained queue can never restart.
+            const direct = allowDirect && data?.PlayMethod === 'DirectPlay' && data.PlaySessionId === '';
+            if (active || drained || expected || (!data?.PlaySessionId && !direct) || !Array.isArray(incoming) ||
                 !matches(incoming, queue.length ? queue.map(q => q.Id) : initial)) return lost();
             // Web Next stops one player and starts another without firing
             // ended. Match the exact later entry in the acknowledged queue.
             const at = incoming.findIndex(q => q.PlaylistItemId === data.PlaylistItemId);
             if (at < 0 || incoming[at].Id !== data.ItemId ||
-                (stopped ? at <= index || stopped.play === data.PlaySessionId : at !== index)) return lost();
+                (stopped ? at <= index || (!!stopped.play && stopped.play === data.PlaySessionId) : at !== index)) return lost();
             index = at;
             queue = incoming.map(({Id, PlaylistItemId}) => ({Id, PlaylistItemId}));
             active = {play: data.PlaySessionId, entry: data.PlaylistItemId, id: data.ItemId};
@@ -201,12 +213,16 @@ function trackQueue(initial, lost, ready) {
             if ((!active && !stopped) || expected) return lost();
             // Only a real media ended event, never a Stop report by itself,
             // permits a pending request to bridge an empty queue.
-            if (++index === queue.length) drained = active || stopped;
+            if (++index === queue.length) {
+                if (!(active || stopped).play) return lost();
+                drained = active || stopped;
+            }
             active = undefined;
             stopped = undefined;
             return true;
         },
         exhausted() { return !!drained; },
+        upcoming() { return active && queue[index + 1]?.Id; },
         candidate() { return !expected && queue.length - index <= 3 ? active || drained : undefined; },
         tail() { return queue.at(-1)?.Id; },
         expect(next) { expected = queue.map(q => q.Id).concat(next); },
@@ -227,8 +243,8 @@ function follow(client, session, channel, ids) {
     tuned = new AbortController();
     const {signal} = tuned;
     const current = () => !signal.aborted && client === localClient() && client.getCurrentUserId() === owner;
-    const doc = frame.contentDocument;
-    const ident = el('div', document.body, 'ident', channel.Name);
+    const doc = embedded ? document : frame.contentDocument;
+    const ident = el('div', embedded ? surface : document.body, 'ident', channel.Name);
     const mark = marks.get(channel.Name.toLowerCase());
     if (mark) {
         const image = new Image();
@@ -249,9 +265,21 @@ function follow(client, session, channel, ids) {
     let video, lastRequest, acknowledgement;
     const state = trackQueue(ids, lost, () => {
         clearTimeout(acknowledgement);
-        if (video && !video.paused) refill();
-    });
-    if (!observeQueue(client, signal, state.report)) return lost();
+        // Desktop MPV reports playback to Jellyfin without an HTML video element.
+        if (embedded) reveal();
+        if (embedded || (video && !video.paused)) refill();
+    }, !!embedded);
+    const preview = embedded?.preview(client, channel, signal);
+    if (!observeQueue(client, signal, (kind, data) => {
+        state.report(kind, data);
+        if (signal.aborted || !embedded) return;
+        if (kind === 'reportPlaybackStopped') {
+            // Permit a normal MPV handoff, then detach on a manual stop.
+            clearTimeout(acknowledgement);
+            acknowledgement = setTimeout(lost, 30000);
+        }
+        preview.report(kind, data, state.upcoming());
+    })) return lost();
     signal.addEventListener('abort', () => clearTimeout(acknowledgement));
     acknowledgement = setTimeout(lost, 30000);
     // A user action while the final film is over cancels any delayed restart.
@@ -284,7 +312,7 @@ function follow(client, session, channel, ids) {
         lastRequest = ticket;
         const valid = () => current() && state.candidate() === ticket;
         try {
-            const response = await fetch('Next?number=' + channel.Number + '&after=' + encodeURIComponent(state.tail()), {
+            const response = await fetch(endpoint('Next?number=' + channel.Number + '&after=' + encodeURIComponent(state.tail())), {
                 headers: {Authorization: 'MediaBrowser Token="' + client.accessToken() + '"'},
                 signal, redirect: 'error'
             });
@@ -312,8 +340,9 @@ function follow(client, session, channel, ids) {
                     });
                     return;
                 }
-                if (!video || video.paused) return;
+                if (!embedded && (!video || video.paused)) return;
                 if (mine.NowPlayingItem?.Id !== ticket.id || mine.PlaylistItemId !== ticket.entry) continue;
+                preview?.add(row.Programs);
                 state.expect(next);
                 acknowledgement = setTimeout(() => { if (state.awaiting()) lost(); }, 10000);
                 await client.sendPlayCommand(session.Id, {ItemIds: next.join(','), PlayCommand: 'PlayLast'});
@@ -324,28 +353,33 @@ function follow(client, session, channel, ids) {
 }
 
 async function join() {
-    if (joining || !selected || !live(selected.slot)) return;
+    if (joining || !selected || !live(selected.slot) || (embedded && !embedded.dialog.open)) return;
     const {channel, slot} = selected;
     const client = localClient();
     if (!client || owner !== client.getCurrentUserId()) return;
+    const account = owner;
     joining = true;
     describe();
     try {
         const device = client.deviceId();
         const sessions = await client.getSessions({deviceId: device});
         const mine = sessions.find(s => s.DeviceId === device && s.UserId === owner);
-        if (!mine || client !== localClient() || client.getCurrentUserId() !== owner || !live(slot))
-            throw Error();
+        if (!mine || owner !== account || selected?.slot !== slot || client !== localClient() || client.getCurrentUserId() !== owner || !live(slot) ||
+            (embedded && !embedded.dialog.open)) throw Error();
         // Jellyfin Web owns the queue and naturally cancels it on Stop. The offset
         // applies only to the current movie, never to the following features.
         const ids = batch(channel.Programs.slice(channel.Programs.indexOf(slot)), 3);
         follow(client, mine, channel, ids);
         await client.sendPlayCommand(mine.Id, {ItemIds: ids.join(','), PlayCommand: 'PlayNow',
             StartPositionTicks: Math.floor((now() - slot.StartMs) * 10000)});
+        if (embedded) {
+            embedded.dialog.close();
+            return;
+        }
         playing = true;
         $('main').hidden = true;
         $('#back').hidden = false;
-        frame.inert = false;
+        if (frame) frame.inert = false;
         frame.focus();
     } catch {
         leaveChannel();
@@ -357,12 +391,12 @@ async function join() {
 }
 
 async function update() {
-    if (playing || joining || loading || document.hidden) return;
+    if (playing || joining || loading || document.hidden || (embedded && !embedded.dialog.open)) return;
     const client = localClient();
     const user = client?.getCurrentUserId();
     if (owner !== user) {
         owner = user;
-        frame.inert = false;
+        if (frame) frame.inert = false;
         $('main').hidden = true;
         render([]);
         nextLoad = 0;
@@ -371,24 +405,25 @@ async function update() {
     if (performance.now() >= nextLoad) {
         loading = true;
         try {
-            const response = await fetch('Schedule', {headers: {
+            const response = await fetch(endpoint('Schedule'), {headers: {
                 Authorization: 'MediaBrowser Token="' + client.accessToken() + '"'
             }, redirect: 'error'});
             if (!response.ok) throw Error();
             const data = await response.json();
             marks = await artwork;
-            if (localClient()?.getCurrentUserId() !== user) return;
+            if (localClient() !== client || client.getCurrentUserId() !== user || owner !== user) return;
             offset = data.NowMs - performance.now();
             nextLoad = performance.now() + 5 * minute;
             render(data.Channels);
         } catch {
+            if (owner !== user) return;
             render([]);
             $('#notice').textContent = 'Guide unavailable. Retrying in 15 seconds…';
             nextLoad = performance.now() + 15000;
         } finally {
             loading = false;
         }
-        frame.inert = true;
+        if (frame) frame.inert = true;
         $('main').hidden = false;
     }
     if (offset !== undefined) $('#clock').textContent = time(now());
@@ -402,7 +437,21 @@ $('#now').onclick = () => {
 };
 $('#earlier').onclick = () => grid.scrollBy(-300, 0);
 $('#later').onclick = () => grid.scrollBy(300, 0);
-$('#back').onclick = () => {
+if (embedded) {
+    embedded.open = () => {
+        nextLoad = 0;
+        update();
+    };
+    embedded.clear = () => {
+        leaveChannel();
+        owner = undefined;
+        selected = undefined;
+        grid.replaceChildren();
+        $('main').hidden = true;
+        $('#details').hidden = true;
+        nextLoad = 0;
+    };
+} else $('#back').onclick = () => {
     leaveChannel();
     $('#back').hidden = true;
     frame.onload = () => {
@@ -415,4 +464,13 @@ $('#back').onclick = () => {
     frame.src = '../web/index.html';
 };
 document.addEventListener('visibilitychange', () => { nextLoad = 0; update(); });
-setInterval(update, 1000);
+if (embedded) {
+    let refresh;
+    embedded.dialog.addEventListener('close', () => clearInterval(refresh));
+    const open = embedded.open;
+    embedded.open = () => {
+        clearInterval(refresh);
+        refresh = setInterval(update, 1000);
+        open();
+    };
+} else setInterval(update, 1000);

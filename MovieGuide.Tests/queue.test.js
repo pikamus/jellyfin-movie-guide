@@ -91,3 +91,26 @@ test('starting a replacement while the old queue is drained cancels continuation
     state.report(start, {...single, PlaySessionId: 'replacement'});
     assert.ok(lost.signal.aborted);
 });
+
+test('direct play with an empty session ID requires a matching entry and may never restart a drained queue', () => {
+    const lost = new AbortController();
+    const direct = {...initial, PlayMethod: 'DirectPlay', PlaySessionId: '', NowPlayingQueue: [first]};
+    const state = context.trackQueue(['film'], () => lost.abort(), () => {}, true);
+    state.report(start, direct);
+    assert.equal(state.candidate()?.entry, 'one');
+    state.report(stop, direct);
+    state.ended();
+    assert.equal(state.candidate(), undefined);
+    assert.ok(lost.signal.aborted);
+});
+
+test('a replacement direct-play queue revokes the refill even at the same index', () => {
+    const lost = new AbortController();
+    const state = context.trackQueue(['film','next'], () => lost.abort(), () => {}, true);
+    const direct = {...initial, PlayMethod: 'DirectPlay', PlaySessionId: ''};
+    state.report(start, direct);
+    assert.equal(state.candidate()?.entry, 'one');
+    state.report(stop, direct);
+    state.report(start, direct);
+    assert.ok(lost.signal.aborted);
+});

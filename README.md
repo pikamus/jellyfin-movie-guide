@@ -19,6 +19,30 @@ Install just `MovieGuide/bin/Release/net10.0/NativeJelly.MovieGuide.dll` inside 
 For Debian packages the default plugins directory is `/var/lib/jellyfin/plugins`.
 For containers use the mounted `/config/plugins` directory.
 
+## Optional Movie Guide button in Jellyfin Web and Desktop
+
+With the server plugin installed, run this from the repository root on the
+server with Python 3.9 or newer. Adjust the web directory for your installation.
+
+```sh
+sudo python3 WebMenu/install.py /usr/share/jellyfin/web
+```
+
+The installer saves the original index in a sibling `movie-guide-backups`
+directory, adds a versioned local script and updates only the index hook.
+Reopen Desktop or hard-refresh Web. Sign in to the same server, choose
+**Movie Guide** beside Favorites (a grid icon on narrow screens), then
+**Join live**. The guide uses the current player, including Desktop's MPV.
+Up Next uses a closing Outro segment when available or the last 30 seconds.
+Tested with Web 12.4 and Jellyfin Desktop 2.0.0-dev on Windows. Clients
+with a bundled web interface may not load the server's changes.
+
+Web package upgrades can replace the page. Rerun the installer after an
+upgrade. To remove the hook while keeping later page edits, run
+`sudo python3 WebMenu/install.py /usr/share/jellyfin/web --remove`.
+Old versioned scripts remain on disk for cached pages. The standalone
+guide and Native Jelly do not need this customization.
+
 ## Using the guide
 
 Edit the channels in Dashboard → Plugins → Movie Guide. Open Live TV in Native Jelly
@@ -66,7 +90,9 @@ Jellyfin Web's own controls once playback starts.
 Browser refill is tested with Jellyfin Web 12.4. While tuned, the guide
 observes the embedded client's playback reports and restores its original
 methods on detachment. It needs playback session IDs, playlist entry IDs
-and queue updates. If these reports are missing or disagree, automatic
+and queue updates. The optional menu also supports Direct Play reports with
+an empty play ID when the session and queue entries match. In that case
+it cannot restart a drained queue. If these reports are missing or disagree, automatic
 refill stops. A successful command response alone does not confirm that the
 player accepted the entries. The Web command API cannot conditionally append
 to a specific queue, so a queue change after dispatch can still race delivery.
