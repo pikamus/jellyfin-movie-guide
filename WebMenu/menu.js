@@ -96,7 +96,7 @@
 
     function mount() {
         const sheet = document.createElement('style');
-        sheet.textContent = /* GUIDE_CSS */ + '\n:host{font:16px system-ui,sans-serif} dialog{background:#0a101c;color:#f7fbff;border:none;padding:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0} dialog::backdrop{background:#0a101c} #close{margin-left:1em} header{justify-content:flex-start} header time{margin-left:auto} .ident{z-index:2147483646} aside{position:fixed;right:4vw;bottom:15vh;pointer-events:none;z-index:2147483645;background:#101927f5;color:white;padding:12px;border-radius:12px;box-shadow:0 4px 24px #0008;max-width:min(380px,80vw)} aside:not([hidden]){display:flex;gap:14px;align-items:center} aside img{width:64px;border-radius:5px} aside small{color:#70dcff;letter-spacing:.1em} aside strong{display:block;font-size:20px;margin-top:6px}';
+        sheet.textContent = /* GUIDE_CSS */ + '\n:host{font:16px system-ui,sans-serif} dialog{background:#0a101c;color:#f7fbff;border:none;padding:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0} dialog::backdrop{background:#0a101c} .ident{z-index:2147483646} aside{position:fixed;right:4vw;bottom:15vh;pointer-events:none;z-index:2147483645;background:#101927f5;color:white;padding:12px;border-radius:12px;box-shadow:0 4px 24px #0008;max-width:min(380px,80vw)} aside:not([hidden]){display:flex;gap:14px;align-items:center} aside img{width:64px;border-radius:5px} aside small{color:#70dcff;letter-spacing:.1em} aside strong{display:block;font-size:20px;margin-top:6px}';
         dialog.innerHTML = '' /* GUIDE_HTML */;
         root.append(sheet, dialog);
         const close = document.createElement('button');

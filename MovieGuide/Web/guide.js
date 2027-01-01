@@ -399,6 +399,7 @@ async function join() {
             embedded.dialog.close();
             return;
         }
+        collapse();
         playing = true;
         $('main').hidden = true;
         $('#back').hidden = false;
@@ -453,6 +454,41 @@ async function update() {
     describe();
 }
 
+// Keep the schedule usable on phones that cannot fullscreen a web page.
+// Never exit a fullscreen session that was already active before the guide.
+const expand = $('#expand');
+let expanded = false, ownsScreen = false;
+function setExpanded(value) {
+    expanded = value;
+    $('main').classList.toggle('expanded', value);
+    expand.title = value ? 'Exit fullscreen guide' : 'Fullscreen guide';
+    expand.setAttribute('aria-label', expand.title);
+    expand.setAttribute('aria-pressed', String(value));
+}
+function collapse() {
+    if (!expanded) return;
+    setExpanded(false);
+    if (ownsScreen && document.fullscreenElement === document.documentElement)
+        document.exitFullscreen().catch(() => {});
+    ownsScreen = false;
+}
+expand.onclick = async () => {
+    if (expanded) return collapse();
+    setExpanded(true);
+    if (!document.fullscreenEnabled || document.fullscreenElement) return;
+    try {
+        await document.documentElement.requestFullscreen();
+        ownsScreen = document.fullscreenElement === document.documentElement;
+        if (!expanded && ownsScreen) {
+            ownsScreen = false;
+            await document.exitFullscreen();
+        }
+    } catch { /* The expanded grid also works in a normal window. */ }
+};
+document.addEventListener('fullscreenchange', () => {
+    if (ownsScreen && document.fullscreenElement !== document.documentElement) collapse();
+});
+if (embedded) embedded.dialog.addEventListener('close', collapse);
 $('#watch').onclick = join;
 $('#now').onclick = () => {
     grid.scrollLeft = 0;
