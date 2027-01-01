@@ -252,21 +252,42 @@ function follow(client, session, channel, ids) {
         image.alt = channel.Name;
         ident.replaceChildren(image);
     }
-    const reveal = () => { ident.hidden = true; };
-    let timer;
-    function tune() {
+    const desktop = embedded && !!window.NativeShell;
+    let timer, poll;
+    function reveal() {
         clearTimeout(timer);
+        clearInterval(poll);
+        ident.hidden = true;
+    }
+    // MPV reports Start before Jellyfin Desktop mounts the video page. Its
+    // bottom bar then fades out for several frames after the hidden class
+    // appears. Wait for that transition to finish, including on queue changes.
+    function coverControls() {
+        tune();
+        const started = performance.now();
+        let seen = false;
+        poll = setInterval(() => {
+            const elapsed = performance.now() - started;
+            const bar = doc.querySelector('.videoOsdBottom-maincontrols');
+            const visible = bar && bar.offsetHeight && getComputedStyle(bar).opacity !== '0';
+            if (bar && location.hash.startsWith('#/video')) seen = true;
+            if (!visible && elapsed >= (seen ? 1200 : 5000)) reveal();
+        }, 100);
+    }
+    function tune() {
+        reveal();
         ident.hidden = false;
         timer = setTimeout(reveal, 8000);
     }
-    signal.addEventListener('abort', () => { clearTimeout(timer); ident.remove(); });
+    signal.addEventListener('abort', () => { reveal(); ident.remove(); });
     tune();
     const lost = () => { if (!signal.aborted) leaveChannel(); };
     let video, lastRequest, acknowledgement;
     const state = trackQueue(ids, lost, () => {
         clearTimeout(acknowledgement);
         // Desktop MPV reports playback to Jellyfin without an HTML video element.
-        if (embedded) reveal();
+        if (desktop) coverControls();
+        else if (embedded) reveal();
         if (embedded || (video && !video.paused)) refill();
     }, !!embedded);
     const preview = embedded?.preview(client, channel, signal);
@@ -274,6 +295,7 @@ function follow(client, session, channel, ids) {
         state.report(kind, data);
         if (signal.aborted || !embedded) return;
         if (kind === 'reportPlaybackStopped') {
+            if (desktop) reveal();
             // Permit a normal MPV handoff, then detach on a manual stop.
             clearTimeout(acknowledgement);
             acknowledgement = setTimeout(lost, 30000);
@@ -285,6 +307,7 @@ function follow(client, session, channel, ids) {
     // A user action while the final film is over cancels any delayed restart.
     const cancelDelayed = () => { if (state.exhausted()) lost(); };
     for (const event of ['pointerdown', 'keydown']) {
+        if (desktop) doc.addEventListener(event, reveal, {capture: true, signal});
         doc.addEventListener(event, cancelDelayed, {capture: true, signal});
     }
     doc.addEventListener('ended', e => {
@@ -302,7 +325,7 @@ function follow(client, session, channel, ids) {
         if (e.target.tagName !== 'VIDEO') return;
         if (state.exhausted() || (video && video !== e.target && !video.paused)) return lost();
         video = e.target;
-        reveal();
+        if (!desktop) reveal();
         refill();
     }, {capture: true, signal});
 
