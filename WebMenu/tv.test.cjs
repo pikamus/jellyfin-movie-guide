@@ -31,7 +31,7 @@ test('LG frame supports remote navigation and restores header focus', async t =>
             Name: 'Channel ' + i, Number: i + 1,
             Programs: [
                 {Name: 'Film', StartMs: now - 600000, EndMs: now + 3600000},
-                {Name: 'Later', StartMs: now + 3600000, EndMs: now + 7200000}
+                {Name: 'Later', StartMs: now + 3600000, EndMs: now + 28800000}
             ]
         }));
         window.fetch = async path => ({ok: true, json: async () =>
@@ -58,6 +58,12 @@ test('LG frame supports remote navigation and restores header focus', async t =>
     await press('ArrowLeft');
     await press('ArrowUp');
     assert.equal(await position(), 0);
+    const schedule = frame.locator('#schedule');
+    await press('ArrowRight');
+    for (let i = 0; i < 21; i++) await press('ArrowDown');
+    assert.equal(await position(), 43);
+    assert.ok(await schedule.evaluate(el => el.scrollTop > 0 && el.scrollLeft > 0));
+    assert.equal(await schedule.evaluate(el => getComputedStyle(el, '::-webkit-scrollbar').display), 'none');
     await frame.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', {keyCode: 461})));
     await frame.locator('dialog').waitFor({state: 'hidden'});
     await frame.locator('#movieGuideButton:focus').waitFor();
