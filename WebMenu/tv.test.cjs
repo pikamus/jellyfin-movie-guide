@@ -58,6 +58,20 @@ test('LG frame supports remote navigation and restores header focus', async t =>
     await frame.locator('.slot.live').first().waitFor();
     assert.equal(await frame.locator('.slot.live').count(), 22);
     await frame.locator('#details h2').waitFor();
+    // Check the schedule from a 1080p TV viewing distance.
+    const size = selector => frame.locator(selector).first().evaluate(el =>
+        parseFloat(getComputedStyle(el).fontSize));
+    assert.ok(await size('.slot.live') >= 27);
+    assert.ok(await size('.slot.live small') >= 20);
+    assert.ok(await size('.channel-name') >= 21);
+    assert.ok(await size('.tick') >= 20);
+    assert.ok(await frame.locator('.slot.live').first().evaluate(el => el.scrollHeight <= el.clientHeight));
+    await page.locator('#contentFrame').evaluate(el => {
+        el.width = 1280;
+        el.height = 720;
+    });
+    assert.equal(await size('.slot.live'), 23);
+    assert.ok(await frame.locator('.slot.live').first().evaluate(el => el.scrollHeight <= el.clientHeight));
     const position = () => frame.evaluate(() => {
         const root = document.querySelector('#movieGuideHost').shadowRoot;
         return [...root.querySelectorAll('.slot')].indexOf(root.activeElement);
