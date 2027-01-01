@@ -64,7 +64,7 @@ function render(channels) {
     const previous = selected;
     const focused = grid.contains(surface.activeElement);
     const left = grid.scrollLeft, top = grid.scrollTop;
-    grid.replaceChildren();
+    grid.textContent = '';
     selected = null;
     $('#details').hidden = $('nav').hidden = !channels.length;
     $('#notice').textContent = channels.length ? '' : 'No matching movies. Check your library access and channel rules.';
@@ -254,7 +254,8 @@ function follow(client, session, channel, ids) {
         const image = new Image();
         image.src = mark;
         image.alt = channel.Name;
-        ident.replaceChildren(image);
+        ident.textContent = '';
+        ident.appendChild(image);
     }
     const maskControls = embedded && (embedded.tv || !!window.NativeShell);
     let timer, poll;
@@ -517,7 +518,7 @@ if (embedded) {
         leaveChannel();
         owner = undefined;
         selected = undefined;
-        grid.replaceChildren();
+        grid.textContent = '';
         $('main').hidden = true;
         $('#details').hidden = true;
         nextLoad = 0;

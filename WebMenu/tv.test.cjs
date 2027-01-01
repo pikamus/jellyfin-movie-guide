@@ -22,6 +22,9 @@ test('LG frame supports remote navigation and restores header focus', async t =>
     await page.goto('http://fixture/app');
     const frame = page.frames()[1];
     await frame.evaluate(() => {
+        // The CX engine lacks replaceChildren. Changing the UA alone leaves
+        // modern Chromium DOM methods available and hides this regression.
+        delete Element.prototype.replaceChildren;
         window.ApiClient = {getUrl: path => '/' + path, getCurrentUserId: () => 1, accessToken: () => 'fixture'};
         const now = Date.now();
         const channels = Array.from({length: 22}, (_, i) => ({
@@ -41,6 +44,8 @@ test('LG frame supports remote navigation and restores header focus', async t =>
     await press('ArrowRight');
     await press('Enter');
     await frame.locator('.slot.live').first().waitFor();
+    assert.equal(await frame.locator('.slot.live').count(), 22);
+    await frame.locator('#details h2').waitFor();
     const position = () => frame.evaluate(() => {
         const root = document.querySelector('#movieGuideHost').shadowRoot;
         return [...root.querySelectorAll('.slot')].indexOf(root.activeElement);
