@@ -263,7 +263,16 @@
     });
     observer.observe(document.body, {childList: true, subtree: true});
     addEventListener('resize', schedule);
-    addEventListener('hashchange', () => { if (dialog.open) dialog.close(); session(); schedule(); });
+    // Jellyfin owns Back during playback, including closing player menus.
+    // Return only when its router actually leaves video for the launch page.
+    addEventListener('hashchange', event => {
+        if (dialog.open) dialog.close();
+        session();
+        schedule();
+        if (!mounted || !mounted.tv || location.hash.startsWith('#/video')) return;
+        if (new URL(event.oldURL).hash.startsWith('#/video')) mounted.returnFromVideo();
+        else mounted.returnURL = null;
+    });
     addEventListener('pageshow', session);
     setInterval(session, 1500);
     session();

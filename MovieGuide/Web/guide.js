@@ -242,7 +242,7 @@ function leaveChannel() {
 
 // Listen to this tab's player only. Repeated playing events after a seek
 // must never enqueue the same batch twice, or restart a stopped player.
-function follow(client, session, channel, ids) {
+function follow(client, session, channel, ids, launchURL) {
     leaveChannel();
     tuned = new AbortController();
     const {signal} = tuned;
@@ -297,6 +297,11 @@ function follow(client, session, channel, ids) {
     }, !!embedded);
     const preview = embedded && embedded.preview(client, channel, signal);
     if (!observeQueue(client, signal, (kind, data) => {
+        // A successful command alone does not mean the movie started.
+        if (launchURL && embedded && embedded.tv && kind === 'reportPlaybackStart') {
+            if (data && data.ItemId === ids[0] && current()) embedded.returnURL = launchURL;
+            launchURL = null;
+        }
         state.report(kind, data);
         if (signal.aborted || !embedded) return;
         if (kind === 'reportPlaybackStopped') {
@@ -402,7 +407,7 @@ async function join() {
         // Jellyfin Web owns the queue and naturally cancels it on Stop. The offset
         // applies only to the current movie, never to the following features.
         const ids = batch(channel.Programs.slice(channel.Programs.indexOf(slot)), 3);
-        follow(client, mine, channel, ids);
+        follow(client, mine, channel, ids, location.href);
         await client.sendPlayCommand(mine.Id, {ItemIds: ids.join(','), PlayCommand: 'PlayNow',
             StartPositionTicks: Math.floor((now() - slot.StartMs) * 10000)});
         if (embedded) {
@@ -510,11 +515,22 @@ $('#earlier').onclick = () => grid.scrollBy(-300, 0);
 $('#later').onclick = () => grid.scrollBy(300, 0);
 if (embedded) {
     embedded.open = () => {
+        embedded.returnURL = null;
         embedded.focusGrid = true;
         nextLoad = 0;
         update();
     };
+    embedded.returnFromVideo = () => {
+        const destination = embedded.returnURL;
+        embedded.returnURL = null;
+        const client = localClient();
+        if (!destination || destination !== location.href || !client || client.getCurrentUserId() !== owner) return;
+        leaveChannel();
+        embedded.dialog.showModal();
+        embedded.open();
+    };
     embedded.clear = () => {
+        embedded.returnURL = null;
         leaveChannel();
         owner = undefined;
         selected = undefined;

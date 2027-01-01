@@ -26,12 +26,24 @@ test('LG frame supports remote navigation and restores header focus', async t =>
         // modern Chromium DOM methods available and hides this regression.
         delete Element.prototype.replaceChildren;
         window.ApiClient = {getUrl: path => '/' + path, getCurrentUserId: () => 1, accessToken: () => 'fixture'};
+        const session = {Id: 'session', UserId: 1, DeviceId: 'TV'};
+        Object.assign(window.ApiClient, {
+            deviceId: () => 'TV',
+            getSessions: async () => [session],
+            reportPlaybackStart() {}, reportPlaybackProgress() {}, reportPlaybackStopped() {},
+            async sendPlayCommand(_, command) {
+                const queue = command.ItemIds.split(',').map((Id, i) => ({Id, PlaylistItemId: String(i)}));
+                this.reportPlaybackStart({ItemId: queue[0].Id, PlaylistItemId: '0',
+                    PlaySessionId: 'guide', NowPlayingQueue: queue});
+                history.pushState({}, '', '#/video');
+            }
+        });
         const now = Date.now();
         const channels = Array.from({length: 22}, (_, i) => ({
             Name: 'Channel ' + i, Number: i + 1,
             Programs: [
-                {Name: 'Film', StartMs: now - 600000, EndMs: now + 3600000},
-                {Name: 'Later', StartMs: now + 3600000, EndMs: now + 28800000}
+                {Id: 'film' + i, Name: 'Film', StartMs: now - 600000, EndMs: now + 3600000},
+                {Id: 'later' + i, Name: 'Later', StartMs: now + 3600000, EndMs: now + 28800000}
             ]
         }));
         window.fetch = async path => ({ok: true, json: async () =>
@@ -64,7 +76,23 @@ test('LG frame supports remote navigation and restores header focus', async t =>
     assert.equal(await position(), 43);
     assert.ok(await schedule.evaluate(el => el.scrollTop > 0 && el.scrollLeft > 0));
     assert.equal(await schedule.evaluate(el => getComputedStyle(el, '::-webkit-scrollbar').display), 'none');
+    await press('ArrowLeft');
+    await press('Enter');
+    await frame.waitForURL('**#/video');
+    await frame.locator('dialog').waitFor({state: 'hidden'});
+    await frame.evaluate(() => history.back());
+    await frame.locator('dialog').waitFor();
+    await frame.locator('.slot.live:focus').waitFor();
+    assert.equal(await position(), 42);
+    assert.ok(await schedule.evaluate(el => el.scrollTop > 0));
     await frame.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', {keyCode: 461})));
     await frame.locator('dialog').waitFor({state: 'hidden'});
     await frame.locator('#movieGuideButton:focus').waitFor();
+    // Back from a subsequent ordinary movie must not reopen the guide.
+    await frame.evaluate(() => history.pushState({}, '', '#/video'));
+    await frame.evaluate(() => new Promise(resolve => {
+        addEventListener('hashchange', () => setTimeout(resolve, 100), {once: true});
+        history.back();
+    }));
+    assert.ok(await frame.locator('dialog').isHidden());
 });

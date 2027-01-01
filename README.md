@@ -34,7 +34,9 @@ Reopen Desktop or hard-refresh Web. Sign in to the same server, choose
 **Movie Guide** beside Favorites (a grid icon on narrow screens), then
 **Join live**. In the LG app's TV layout, navigate to Movie Guide beside Search. Use
 Left/Right for films, Up/Down for channels, OK to join a live film and
-Back to leave the guide. Up from the first channel reaches Now.
+Back to leave the guide. When you exit a movie started from the guide
+with Back, the guide reopens on that channel. Up from the first channel
+reaches Now.
 The guide uses the current player, including Desktop's MPV.
 Up Next uses a closing Outro segment when available or the last 30 seconds.
 Tested with Web 12.4 and Jellyfin Desktop 2.0.0-dev on Windows. Clients
